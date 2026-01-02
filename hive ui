@@ -1,0 +1,211 @@
+import SwiftUI
+
+// MARK: - Axial Hex Coord
+struct Axial: Hashable, Codable {
+    var q: Int
+    var r: Int
+}
+
+// MARK: - Hex Math (flat-top)
+enum HexMath {
+    static func axialToPixel(_ a: Axial, size: CGFloat) -> CGPoint {
+        let q = CGFloat(a.q)
+        let r = CGFloat(a.r)
+        let x = size * 1.5 * q
+        let y = size * sqrt(3) * (r + q/2)
+        return CGPoint(x: x, y: y)
+    }
+
+    static func pixelToAxial(_ p: CGPoint, size: CGFloat) -> Axial {
+        let qf = (2.0/3.0) * (p.x / size)
+        let rf = ((-1.0/3.0) * (p.x / size) + (1.0/sqrt(3.0)) * (p.y / size))
+        return hexRound(q: qf, r: rf)
+    }
+
+    static func hexRound(q: CGFloat, r: CGFloat) -> Axial {
+        let x = q
+        let z = r
+        let y = -x - z
+
+        var rx = round(x)
+        var ry = round(y)
+        var rz = round(z)
+
+        let xDiff = abs(rx - x)
+        let yDiff = abs(ry - y)
+        let zDiff = abs(rz - z)
+
+        if xDiff > yDiff && xDiff > zDiff {
+            rx = -ry - rz
+        } else if yDiff > zDiff {
+            ry = -rx - rz
+        } else {
+            rz = -rx - ry
+        }
+
+        return Axial(q: Int(rx), r: Int(rz))
+    }
+
+    static func neighbors(of a: Axial) -> [Axial] {
+        let dirs = [(1,0),(1,-1),(0,-1),(-1,0),(-1,1),(0,1)]
+        return dirs.map { Axial(q: a.q + $0.0, r: a.r + $0.1) }
+    }
+}
+
+// MARK: - Hex Shape (flat-top)
+struct Hexagon: Shape {
+    func path(in rect: CGRect) -> Path {
+        let cx = rect.midX
+        let cy = rect.midY
+        let r = min(rect.width, rect.height) / 2
+
+        let angles: [CGFloat] = [0, 60, 120, 180, 240, 300].map { $0 * .pi / 180 }
+        var p = Path()
+
+        let pts = angles.map { a in
+            CGPoint(x: cx + r * cos(a), y: cy + r * sin(a))
+        }
+
+        p.move(to: pts[0])
+        for i in 1..<pts.count { p.addLine(to: pts[i]) }
+        p.closeSubpath()
+        return p
+    }
+}
+
+// MARK: - Tile UI
+struct HexTile: View {
+    let title: String
+    let fill: Color
+    let size: CGFloat
+
+    var body: some View {
+        ZStack {
+            Hexagon().fill(fill)
+            Hexagon().stroke(Color.white.opacity(0.18), lineWidth: 2)
+
+            Text(title)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.95))
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 10)
+        }
+        .frame(width: size * 2, height: size * 2)
+    }
+}
+
+// MARK: - The snapping board
+struct HexSnapBoard: View {
+    private let hexSize: CGFloat = 70
+
+    // slots that exist (center + ring)
+    private let slots: Set<Axial> = [
+        Axial(q: 0, r: 0),
+        Axial(q: 0, r: -1),
+        Axial(q: 1, r: -1),
+        Axial(q: 1, r: 0),
+        Axial(q: 0, r: 1),
+        Axial(q: -1, r: 1),
+        Axial(q: -1, r: 0),
+    ]
+
+    // tiles live in slots
+    @State private var tiles: [UUID: Axial] = [
+        UUID(): Axial(q: 0, r: -1),
+        UUID(): Axial(q: 1, r: -1),
+        UUID(): Axial(q: -1, r: 0),
+        UUID(): Axial(q: 0, r: 1),
+        UUID(): Axial(q: 0, r: 0),
+        UUID(): Axial(q: 1, r: 0),
+    ]
+
+    private let tileMeta: [(String, Color)] = [
+        ("chatGPT 4-o mini", .mint),
+        ("Meta Llama", .gray.opacity(0.65)),
+        ("MediScan AI", .green),
+        ("Dr. Oracle", .teal),
+        ("Core", .yellow),
+        ("", .white.opacity(0.25))
+    ]
+
+    @State private var draggingID: UUID? = nil
+    @State private var dragOffset: CGSize = .zero
+
+    var body: some View {
+        GeometryReader { geo in
+            let center = CGPoint(x: geo.size.width/2, y: geo.size.height/2)
+
+            ZStack {
+                // Slot outlines
+                ForEach(Array(slots), id: \.self) { a in
+                    let p = HexMath.axialToPixel(a, size: hexSize)
+                    Hexagon()
+                        .stroke(Color.white.opacity(0.10), lineWidth: 2)
+                        .frame(width: hexSize*2, height: hexSize*2)
+                        .position(x: center.x + p.x, y: center.y + p.y)
+                }
+
+                // Tiles
+                let ids = Array(tiles.keys)
+                ForEach(Array(ids.enumerated()), id: \.element) { idx, id in
+                    let a = tiles[id] ?? .init(q: 0, r: 0)
+                    let p = HexMath.axialToPixel(a, size: hexSize)
+
+                    HexTile(
+                        title: tileMeta[safe: idx]?.0 ?? "",
+                        fill: tileMeta[safe: idx]?.1 ?? .blue,
+                        size: hexSize
+                    )
+                    .position(x: center.x + p.x, y: center.y + p.y)
+                    .offset(id == draggingID ? dragOffset : .zero)
+                    .gesture(
+                        DragGesture()
+                            .onChanged { value in
+                                draggingID = id
+                                dragOffset = value.translation
+                            }
+                            .onEnded { value in
+                                let droppedPoint = CGPoint(
+                                    x: center.x + p.x + value.translation.width,
+                                    y: center.y + p.y + value.translation.height
+                                )
+                                let local = CGPoint(x: droppedPoint.x - center.x, y: droppedPoint.y - center.y)
+                                let snapped = HexMath.pixelToAxial(local, size: hexSize)
+
+                                let occupied = Set(tiles.filter { $0.key != id }.map { $0.value })
+
+                                if slots.contains(snapped) && !occupied.contains(snapped) {
+                                    // Smooth snap
+                                    withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                                        tiles[id] = snapped
+                                    }
+                                }
+
+                                draggingID = nil
+                                dragOffset = .zero
+                            }
+                    )
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color.black.opacity(0.92))
+        }
+    }
+}
+
+// Safe index helper
+fileprivate extension Array {
+    subscript(safe i: Int) -> Element? { indices.contains(i) ? self[i] : nil }
+}
+
+// MARK: - Your app view
+struct ContentView: View {
+    var body: some View {
+        HexSnapBoard()
+            .frame(minWidth: 900, minHeight: 600)
+    }
+}
+
+#Preview {
+    ContentView()
+}
